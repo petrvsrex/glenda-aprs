@@ -1,0 +1,71 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Test glenda-aprs",
+      "type": "shell",
+      "command": "go test ./...",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build macOS Intel",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-macos-amd64 .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build macOS Apple Silicon",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-macos-arm64 .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build NetBSD amd64",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=netbsd GOARCH=amd64 go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-netbsd-amd64 .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build FreeBSD amd64",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-freebsd-amd64 .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build NetBSD 386",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=netbsd GOARCH=386 GO386=softfloat go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-netbsd-386 .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Plan 9 amd64",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=plan9 GOARCH=amd64 go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-plan9-amd64 .",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Plan 9 386",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=plan9 GOARCH=386 GO386=softfloat go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-plan9-386 .",
+      "problemMatcher": []
+    },
+    {
+  "label": "Build all platforms",
+  "dependsOn": [
+    "Build macOS Intel",
+    "Build macOS Apple Silicon",
+    "Build NetBSD amd64",
+    "Build NetBSD 386",
+    "Build FreeBSD amd64",
+    "Build Plan 9 amd64",
+    "Build Plan 9 386"
+  ],
+  "dependsOrder": "sequence",
+  "group": {
+    "kind": "build",
+    "isDefault": true
+  },
+  "problemMatcher": []
+}
+  ]
+}

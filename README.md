@@ -167,7 +167,12 @@ only clients and is therefore rejected for these upload features.
 No additional APRS-IS filter command is sent. Port 14580 uses the server's
 restricted default feed. glenda-aprs reads incoming server lines to keep the
 TCP connection healthy, but does not display or log APRS-IS input and never
-forwards APRS-IS traffic back to the radio.
+forwards APRS-IS traffic back to the radio. Outbound packets are accepted only
+for the current verified connection. A one-packet handoff buffer belongs to
+that connection only and is discarded when the session ends. Packets received
+from RF while APRS-IS is disconnected or not yet verified are dropped; no
+packets are replayed after reconnect. The client maintains only one active
+APRS-IS connection.
 
 ### RF to APRS-IS
 
@@ -183,9 +188,10 @@ The RX-only iGate forwards valid received AX.25 UI/APRS packets using
 queries, and packets whose path contains `TCPIP`, `TCPXX`, `NOGATE`, `RFONLY`
 or an existing q-construct. Third-party frames are forwarded only when the
 inner packet did not already arrive via APRS-IS; the outer RF wrapper is then
-removed. Duplicates with the same source, destination and payload are
-suppressed for 30 seconds, including when they are heard again through a
-different RF path.
+removed. glenda-aprs does not apply its own duplicate filter to RF-to-APRS-IS
+traffic: every eligible locally received packet is offered to APRS-IS, which
+performs network-side duplicate suppression and can use multiple iGate copies
+for reception-path analysis.
 
 ### Own beacon to APRS-IS
 
@@ -197,11 +203,12 @@ This is independent of the RF beacon and also requires coordinates:
   -is-beacon-interval 30 -aprsis-passcode 12345
 ```
 
-The first beacon is queued for APRS-IS immediately after startup; subsequent
-beacons are sent every N minutes while the connection is authenticated. The
-packet uses `TCPIP*`, not `qAO` (`qAO` is reserved for RF-to-IS gated traffic).
-During a network outage, old periodic beacons are not queued; the next beacon
-is skipped until the connection is authenticated again.
+The first beacon is sent immediately after each successful APRS-IS login;
+subsequent beacons are sent every N minutes while the connection is
+authenticated. The packet uses `TCPIP*`, not `qAO` (`qAO` is reserved for
+RF-to-IS gated traffic). If the connection is unavailable, the beacon is
+skipped rather than queued. A fresh beacon is sent after the next successful
+login; missed periodic beacons are never replayed.
 
 ### Combinations
 

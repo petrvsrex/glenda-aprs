@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -25,6 +26,70 @@ func TestPrepareRFPacketForAPRSISAddsQAO(t *testing.T) {
 	want := "PA3XYZ-9>APRS,WIDE1-1,qAO,PD2K-2:!5157.38N/00543.20E-Test"
 	if got != want {
 		t.Fatalf("gated line = %q, want %q", got, want)
+	}
+}
+
+func TestPrepareRFPacketForAPRSISPreservesTrailingSpacesAndBinaryBytes(t *testing.T) {
+	information := []byte{'!', 'p', 'o', 's', ' ', ' ', 0x00, 0x1c, 0x1e, 0xff}
+	packet := uiPacket("N0CALL", "APRS", nil, string(information))
+
+	got, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2")
+	if !ok {
+		t.Fatal("expected packet with binary information bytes to be gated")
+	}
+	want := append([]byte("N0CALL>APRS,qAO,PD2K-2:"), information...)
+	if !bytes.Equal([]byte(got), want) {
+		t.Fatalf("gated packet bytes changed:\n got: % X\nwant: % X", []byte(got), want)
+	}
+	var wire bytes.Buffer
+	if err := writeAPRSISLine(&wire, got); err != nil {
+		t.Fatalf("write binary APRS-IS line: %v", err)
+	}
+	wantWire := append(append([]byte(nil), want...), '\r', '\n')
+	if !bytes.Equal(wire.Bytes(), wantWire) {
+		t.Fatalf("APRS-IS wire bytes changed:\n got: % X\nwant: % X", wire.Bytes(), wantWire)
+	}
+}
+
+func TestPrepareRFPacketForAPRSISTruncatesAtFirstCROrLFOnly(t *testing.T) {
+	for _, newline := range []string{"\r", "\n"} {
+		packet := uiPacket("N0CALL", "APRS", nil, "payload  "+newline+"ignored\nsecond line")
+		got, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2")
+		if !ok {
+			t.Fatalf("expected first packet line to be gated for newline %q", newline)
+		}
+		want := "N0CALL>APRS,qAO,PD2K-2:payload  "
+		if got != want {
+			t.Fatalf("gated line for %q = %q, want %q", newline, got, want)
+		}
+	}
+}
+
+func TestSplitTNC2LinePreservesInformationAndStopsAtFirstNewline(t *testing.T) {
+	information := string([]byte{'x', ' ', ' ', 0x00, 0x1c, 0x1e, 0xff})
+	header, got, ok := splitTNC2Line("N0CALL>APRS:" + information + "\rignored")
+	if !ok {
+		t.Fatal("expected valid TNC2 line")
+	}
+	if header != "N0CALL>APRS" {
+		t.Fatalf("header = %q", header)
+	}
+	if got != information {
+		t.Fatalf("information bytes changed: got % X, want % X", []byte(got), []byte(information))
+	}
+}
+
+func TestPrepareRFPacketForAPRSISPreservesThirdPartyPayloadSpaces(t *testing.T) {
+	innerInfo := []byte{'!', 'x', ' ', ' ', 0x00, 0x1c}
+	outerPayload := append([]byte("}N0CALL>APRS:"), innerInfo...)
+	packet := uiPacket("IGATE-1", "APRS", nil, string(outerPayload))
+	got, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2")
+	if !ok {
+		t.Fatal("expected eligible third-party packet to be gated")
+	}
+	want := append([]byte("N0CALL>APRS,qAO,PD2K-2:"), innerInfo...)
+	if !bytes.Equal([]byte(got), want) {
+		t.Fatalf("third-party information changed:\n got: % X\nwant: % X", []byte(got), want)
 	}
 }
 
@@ -115,19 +180,58 @@ func TestAutomaticBeaconSymbolsProduceValidBeaconFrames(t *testing.T) {
 	}
 }
 
-func TestAPRSISDeduper(t *testing.T) {
-	var deduper APRSISDeduper
-	now := time.Now()
-	line := "N0CALL>APRS,qAO,PD2K-2:!test"
-	if !deduper.Allow(line, now) {
-		t.Fatal("first packet must be allowed")
+func TestPrepareRFPacketForAPRSISDoesNotDeduplicate(t *testing.T) {
+	packet := uiPacket("N0CALL", "APRS", nil, "!position")
+	first, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2")
+	if !ok {
+		t.Fatal("first received copy should be eligible")
 	}
-	if deduper.Allow(line, now.Add(10*time.Second)) {
-		t.Fatal("duplicate inside suppression window must be rejected")
+	second, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2")
+	if !ok {
+		t.Fatal("a repeated RF copy should also be eligible for APRS-IS")
 	}
-	if !deduper.Allow(line, now.Add(31*time.Second)) {
-		t.Fatal("packet after suppression window must be allowed")
+	if first != second {
+		t.Fatalf("same packet produced different output: %q != %q", first, second)
 	}
+}
+
+func TestAPRSISOutboundSessionQueueDoesNotSurviveDisconnect(t *testing.T) {
+	client := NewAPRSISClient("127.0.0.1:14580", "PD2K-2", "12345")
+	firstConn, firstPeer := net.Pipe()
+	defer firstPeer.Close()
+	firstQueue := make(chan aprsISOutbound, 1)
+	client.activate(firstConn, firstQueue)
+
+	if !client.Send("TX-IGATE", "N0CALL>APRS,qAO,PD2K-2:packet from first session") {
+		t.Fatal("expected packet to be accepted by active session")
+	}
+	select {
+	case <-firstQueue:
+	default:
+		t.Fatal("packet was not placed in the active session handoff")
+	}
+
+	// A queued packet in an old session must not be visible to a new one.
+	if !client.Send("TX-IGATE", "N0CALL>APRS,qAO,PD2K-2:stale packet") {
+		t.Fatal("expected second packet to be accepted into the one-slot active-session queue")
+	}
+	client.deactivate(firstConn)
+	_ = firstConn.Close()
+	if client.Send("TX-IGATE", "N0CALL>APRS,qAO,PD2K-2:packet during outage") {
+		t.Fatal("packet must be dropped while disconnected")
+	}
+
+	secondConn, secondPeer := net.Pipe()
+	defer secondConn.Close()
+	defer secondPeer.Close()
+	secondQueue := make(chan aprsISOutbound, 1)
+	client.activate(secondConn, secondQueue)
+	select {
+	case stale := <-secondQueue:
+		t.Fatalf("old-session packet leaked into reconnect: %q", stale.line)
+	default:
+	}
+	client.deactivate(secondConn)
 }
 
 func TestAPRSISClientLoginAndUpload(t *testing.T) {
@@ -174,12 +278,23 @@ func TestAPRSISClientLoginAndUpload(t *testing.T) {
 
 	client := NewAPRSISClient(listener.Addr().String(), "PD2K-2", "12345")
 	line := "PD2K-2>APGLEN,TCPIP*:!5157.38N/00543.20E-glenda-aprs"
-	if !client.Send("TX-IS", line) {
-		t.Fatal("could not queue APRS-IS packet before connection")
+	if client.Send("TX-IS", line) {
+		t.Fatal("packet must not be queued before APRS-IS login")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go client.Run(ctx)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !client.IsReady() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !client.IsReady() {
+		t.Fatal("APRS-IS client did not become ready after verified login")
+	}
+	if !client.Send("TX-IS", line) {
+		t.Fatal("could not write APRS-IS packet on verified connection")
+	}
 
 	select {
 	case got := <-received:
@@ -193,6 +308,14 @@ func TestAPRSISClientLoginAndUpload(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for APRS-IS upload")
 	}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for client.IsReady() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if client.Send("TX-IGATE", "N0CALL>APRS,qAO,PD2K-2:stale packet") {
+		t.Fatal("packet must be dropped after the APRS-IS connection closes")
+	}
 }
 
 func TestPrepareRFPacketForAPRSISAllowsQSTDestination(t *testing.T) {
@@ -202,23 +325,17 @@ func TestPrepareRFPacketForAPRSISAllowsQSTDestination(t *testing.T) {
 	}
 }
 
+func TestPrepareRFPacketForAPRSISAllowsUppercaseQCallInPath(t *testing.T) {
+	packet := uiPacket("N0CALL", "APRS", []AX25Address{{Callsign: "QST", SSID: 1}}, "!5157.38N/00543.20E-Test")
+	if line, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2"); !ok {
+		t.Fatalf("valid uppercase Q callsign in path was rejected: %q", line)
+	}
+}
+
 func TestPrepareRFPacketForAPRSISRejectsOuterThirdPartyLoopPath(t *testing.T) {
 	packet := uiPacket("IGATE-1", "APRS", []AX25Address{{Callsign: "TCPIP"}}, "}N0CALL>APRS:!5157.38N/00543.20E-Test")
 	if line, ok := PrepareRFPacketForAPRSIS(packet, "PD2K-2"); ok {
 		t.Fatalf("third-party packet with a loop marker in outer path was accepted: %q", line)
-	}
-}
-
-func TestAPRSISDeduperIgnoresDifferentRFPaths(t *testing.T) {
-	var deduper APRSISDeduper
-	now := time.Now()
-	first := "N0CALL>APRS,WIDE1-1,qAO,PD2K-2:!position"
-	second := "N0CALL>APRS,WIDE2-1*,qAO,PD2K-2:!position"
-	if !deduper.Allow(first, now) {
-		t.Fatal("first packet must be allowed")
-	}
-	if deduper.Allow(second, now.Add(time.Second)) {
-		t.Fatal("same packet heard via another RF path should be suppressed")
 	}
 }
 

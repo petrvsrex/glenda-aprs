@@ -9,14 +9,14 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
 const (
 	defaultAPRSISServer = "rotate.aprs2.net:14580"
 	aprsISSoftwareName  = "glenda-aprs"
-	aprsISSoftwareVer   = "0.4.0"
+	aprsISSoftwareVer   = "0.4.1"
 	aprsISMaxLineBytes  = 510 // APRS-IS limit is 512 bytes including CRLF.
 )
 
@@ -26,7 +26,7 @@ type aprsISOutbound struct {
 }
 
 type APRSISNotice struct {
-	Type    string // status or sent
+	Type    string // status, ready or sent
 	Message string
 	Kind    string
 	Line    string
@@ -34,13 +34,17 @@ type APRSISNotice struct {
 
 // APRSISClient maintains one verified APRS-IS connection. It drains all server
 // traffic but deliberately never forwards APRS-IS input to the RF TNC.
+// Outbound handoff is tied to the active session and is discarded on disconnect.
 type APRSISClient struct {
 	server   string
 	callsign string
 	passcode string
-	outbound chan aprsISOutbound
 	notices  chan APRSISNotice
-	ready    atomic.Bool
+
+	mu       sync.Mutex // protects connection/session state
+	conn     net.Conn
+	outbound chan aprsISOutbound // one-slot queue belonging only to the active session
+	ready    bool
 }
 
 func NewAPRSISClient(server, callsign, passcode string) *APRSISClient {
@@ -48,7 +52,6 @@ func NewAPRSISClient(server, callsign, passcode string) *APRSISClient {
 		server:   server,
 		callsign: callsign,
 		passcode: passcode,
-		outbound: make(chan aprsISOutbound, 128),
 		notices:  make(chan APRSISNotice, 256),
 	}
 }
@@ -70,12 +73,27 @@ func validateAPRSISServer(address string) error {
 
 func (c *APRSISClient) Notices() <-chan APRSISNotice { return c.notices }
 
-func (c *APRSISClient) IsReady() bool { return c != nil && c.ready.Load() }
+func (c *APRSISClient) IsReady() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ready && c.conn != nil
+}
 
-// Send queues an APRS-IS line. Calls from RF are made only while the client is
-// verified; own APRS-IS beacons may be queued while the initial login runs.
+// Send offers an APRS-IS line to the current verified session. The session
+// has a one-packet handoff buffer; if it is unavailable or busy, the packet is
+// dropped immediately. The channel is discarded when that session ends, so
+// nothing can be replayed after a reconnect.
 func (c *APRSISClient) Send(kind, line string) bool {
 	if c == nil || !validAPRSISLine(line) {
+		return false
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.ready || c.conn == nil || c.outbound == nil {
 		return false
 	}
 	select {
@@ -84,6 +102,24 @@ func (c *APRSISClient) Send(kind, line string) bool {
 	default:
 		return false
 	}
+}
+
+func (c *APRSISClient) activate(conn net.Conn, outbound chan aprsISOutbound) {
+	c.mu.Lock()
+	c.conn = conn
+	c.outbound = outbound
+	c.ready = true
+	c.mu.Unlock()
+}
+
+func (c *APRSISClient) deactivate(conn net.Conn) {
+	c.mu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+		c.outbound = nil
+		c.ready = false
+	}
+	c.mu.Unlock()
 }
 
 func (c *APRSISClient) Run(ctx context.Context) {
@@ -112,12 +148,11 @@ func (c *APRSISClient) Run(ctx context.Context) {
 			_ = tcpConn.SetKeepAlivePeriod(60 * time.Second)
 		}
 		c.notice(APRSISNotice{Type: "status", Message: "APRS-IS TCP connected to " + c.server})
-		c.ready.Store(false)
-		err = c.runSession(ctx, conn)
-		wasVerified := c.ready.Load()
-		c.ready.Store(false)
+		verified, sessionErr := c.runSession(ctx, conn)
+		c.deactivate(conn)
 		_ = conn.Close()
-		if wasVerified {
+		err = sessionErr
+		if verified {
 			backoff = 5 * time.Second
 		}
 		if ctx.Err() != nil {
@@ -134,7 +169,13 @@ func (c *APRSISClient) Run(ctx context.Context) {
 	}
 }
 
-func (c *APRSISClient) runSession(ctx context.Context, conn net.Conn) error {
+func (c *APRSISClient) runSession(ctx context.Context, conn net.Conn) (bool, error) {
+	sessionCtx, cancelSession := context.WithCancel(ctx)
+	defer func() {
+		c.deactivate(conn)
+		cancelSession()
+	}()
+
 	type readResult struct {
 		line string
 		err  error
@@ -147,7 +188,7 @@ func (c *APRSISClient) runSession(ctx context.Context, conn net.Conn) error {
 		for scanner.Scan() {
 			select {
 			case readLines <- readResult{line: scanner.Text()}:
-			case <-ctx.Done():
+			case <-sessionCtx.Done():
 				return
 			}
 		}
@@ -157,102 +198,119 @@ func (c *APRSISClient) runSession(ctx context.Context, conn net.Conn) error {
 		}
 		select {
 		case readLines <- readResult{err: readErr}:
-		case <-ctx.Done():
+		case <-sessionCtx.Done():
 		}
 	}()
 
 	// APRS-IS requires the client to wait for the server identification
-	// comment before sending its login line. Do not transmit login or queued
-	// packets until this greeting has been received.
+	// comment before sending its login line. No application packets are
+	// queued while the connection is unverified.
 	bannerTimer := time.NewTimer(15 * time.Second)
 	defer bannerTimer.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return nil
+		case <-sessionCtx.Done():
+			return false, nil
 		case <-bannerTimer.C:
-			return errors.New("APRS-IS server identification line not received within 15 seconds")
+			return false, errors.New("APRS-IS server identification line not received within 15 seconds")
 		case result := <-readLines:
 			if result.err != nil {
-				return fmt.Errorf("wait for APRS-IS server identification: %w", result.err)
+				return false, fmt.Errorf("wait for APRS-IS server identification: %w", result.err)
 			}
 			line := strings.TrimSpace(result.line)
 			if strings.HasPrefix(line, "#") {
 				c.notice(APRSISNotice{Type: "status", Message: "APRS-IS server: " + strings.TrimSpace(strings.TrimPrefix(line, "#"))})
 				goto identified
 			}
-			// Ignore any unexpected pre-login line and keep waiting for the
-			// server identification comment; nothing is forwarded to RF.
+			// Ignore unexpected pre-login lines. APRS-IS input is never
+			// forwarded to the TNC.
 		}
 	}
 
 identified:
 	login := fmt.Sprintf("user %s pass %s vers %s %s", c.callsign, c.passcode, aprsISSoftwareName, aprsISSoftwareVer)
-	if err := writeAPRSISLine(conn, login); err != nil {
-		return fmt.Errorf("write APRS-IS login: %w", err)
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return false, fmt.Errorf("set APRS-IS login write deadline: %w", err)
+	}
+	loginErr := writeAPRSISLine(conn, login)
+	_ = conn.SetWriteDeadline(time.Time{})
+	if loginErr != nil {
+		return false, fmt.Errorf("write APRS-IS login: %w", loginErr)
 	}
 
 	verified := false
-	pending := make([]aprsISOutbound, 0, 16)
+	var writeErrors <-chan error
 	loginTimer := time.NewTimer(20 * time.Second)
 	defer loginTimer.Stop()
-
-	writePending := func() error {
-		for len(pending) > 0 {
-			item := pending[0]
-			if err := writeAPRSISLine(conn, item.line); err != nil {
-				return fmt.Errorf("send queued %s packet: %w", item.kind, err)
-			}
-			c.notice(APRSISNotice{Type: "sent", Kind: item.kind, Line: item.line})
-			pending = pending[1:]
-		}
-		return nil
-	}
+	loginTimeout := loginTimer.C
 
 	for {
 		select {
-		case <-ctx.Done():
-			return nil
-		case <-loginTimer.C:
-			if !verified {
-				return errors.New("APRS-IS did not confirm login within 20 seconds")
-			}
+		case <-sessionCtx.Done():
+			return verified, nil
+		case <-loginTimeout:
+			return false, errors.New("APRS-IS did not confirm login within 20 seconds")
+		case writeErr := <-writeErrors:
+			return verified, writeErr
 		case result := <-readLines:
 			if result.err != nil {
-				return result.err
+				return verified, result.err
 			}
 			line := strings.TrimSpace(result.line)
 			if strings.HasPrefix(strings.ToLower(line), "# logresp ") {
 				lower := strings.ToLower(line)
 				if strings.Contains(lower, "unverified") || strings.Contains(lower, "invalid") {
-					return fmt.Errorf("APRS-IS login rejected: %s", line)
+					return verified, fmt.Errorf("APRS-IS login rejected: %s", line)
 				}
-				if strings.Contains(lower, "verified") {
+				if strings.Contains(lower, "verified") && !verified {
 					verified = true
-					c.ready.Store(true)
-					c.notice(APRSISNotice{Type: "status", Message: "APRS-IS login verified"})
-					if err := writePending(); err != nil {
-						return err
+					if !loginTimer.Stop() {
+						select {
+						case <-loginTimer.C:
+						default:
+						}
 					}
+					loginTimeout = nil
+					outbound := make(chan aprsISOutbound, 1)
+					writerErrors := make(chan error, 1)
+					writeErrors = writerErrors
+					c.activate(conn, outbound)
+					go c.writeSession(sessionCtx, conn, outbound, writerErrors)
+					c.notice(APRSISNotice{Type: "ready", Message: "APRS-IS login verified"})
 				}
 			}
 			// Server comments/heartbeats and APRS packets are intentionally
 			// drained only. Nothing received from APRS-IS is sent to RF or
 			// included in the local APRS monitor log.
-		case item := <-c.outbound:
-			if !verified {
-				if len(pending) >= cap(pending) {
-					return errors.New("APRS-IS outbound queue filled before login verification")
+		}
+	}
+}
+
+func (c *APRSISClient) writeSession(ctx context.Context, conn net.Conn, outbound <-chan aprsISOutbound, errorCh chan<- error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case item := <-outbound:
+			if err := writeAPRSISLineWithDeadline(conn, item.line, 5*time.Second); err != nil {
+				select {
+				case errorCh <- fmt.Errorf("send %s packet: %w", item.kind, err):
+				case <-ctx.Done():
 				}
-				pending = append(pending, item)
-				continue
-			}
-			if err := writeAPRSISLine(conn, item.line); err != nil {
-				return fmt.Errorf("send %s packet: %w", item.kind, err)
+				return
 			}
 			c.notice(APRSISNotice{Type: "sent", Kind: item.kind, Line: item.line})
 		}
 	}
+}
+
+func writeAPRSISLineWithDeadline(conn net.Conn, line string, timeout time.Duration) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+	err := writeAPRSISLine(conn, line)
+	_ = conn.SetWriteDeadline(time.Time{})
+	return err
 }
 
 func (c *APRSISClient) notice(notice APRSISNotice) {
@@ -324,9 +382,10 @@ func PrepareRFPacketForAPRSIS(packet AX25Packet, ownCall string) (string, bool) 
 		return "", false
 	}
 	if strings.HasPrefix(information, "}") {
-		// Strip the RF outer header and third-party marker. APRS-IS receives
-		// the original inner packet, not a nested third-party packet.
-		inner := strings.TrimSpace(information[1:])
+		// Strip only the RF outer header and third-party marker. Do not trim
+		// the inner information field: trailing spaces and binary bytes are
+		// part of the original packet payload.
+		inner := information[1:]
 		innerHeader, innerInformation, innerOK := splitTNC2Line(inner)
 		if !innerOK || strings.HasPrefix(innerInformation, "}") {
 			return "", false
@@ -354,7 +413,7 @@ func PrepareRFPacketForAPRSIS(packet AX25Packet, ownCall string) (string, bool) 
 		return "", false
 	}
 
-	if disallowedAPRSISPath(header) || strings.Contains(strings.ToUpper(header), ",Q") {
+	if disallowedAPRSISPath(header) {
 		return "", false
 	}
 	gated := header + ",qAO," + own.String() + ":" + information
@@ -365,14 +424,20 @@ func PrepareRFPacketForAPRSIS(packet AX25Packet, ownCall string) (string, bool) 
 }
 
 func splitTNC2Line(line string) (header, information string, ok bool) {
-	line = strings.TrimSpace(line)
+	// APRS-IS transports one packet per line. Hessu's iGate guidance says
+	// to forward every byte up to the first CR or LF, without trimming the
+	// information field. In particular, trailing spaces, NULs and binary
+	// Mic-E bytes must survive unchanged.
+	if end := strings.IndexAny(line, "\r\n"); end >= 0 {
+		line = line[:end]
+	}
 	gt := strings.IndexByte(line, '>')
 	colon := strings.IndexByte(line, ':')
-	if gt <= 0 || colon <= gt+1 || strings.ContainsAny(line, "\r\n") {
+	if gt <= 0 || colon <= gt+1 {
 		return "", "", false
 	}
 	header, information = line[:colon], line[colon+1:]
-	if strings.TrimSpace(information) == "" {
+	if len(information) == 0 {
 		return "", "", false
 	}
 	return header, information, true
@@ -440,45 +505,4 @@ func AutomaticBeaconSymbol(digipeater, igate bool) (table, symbol byte) {
 	default:
 		return '/', '-'
 	}
-}
-
-// APRSISDeduper suppresses repeated RF packets before uploading them. The
-// bounded cache expires entries after 30 seconds and never grows unbounded.
-type APRSISDeduper struct {
-	seen map[string]time.Time
-}
-
-func (d *APRSISDeduper) Allow(line string, now time.Time) bool {
-	if d.seen == nil {
-		d.seen = make(map[string]time.Time)
-	}
-	// Ignore the RF path when identifying duplicates: the same original
-	// packet can be heard directly and again after one or more digipeaters.
-	key := line
-	if header, information, ok := splitTNC2Line(line); ok {
-		gt := strings.IndexByte(header, '>')
-		route := strings.SplitN(header[gt+1:], ",", 2)[0]
-		key = header[:gt] + ">" + route + ":" + information
-	}
-	if previous, exists := d.seen[key]; exists && now.Sub(previous) < 30*time.Second {
-		return false
-	}
-	if len(d.seen) >= 2048 {
-		for key, timestamp := range d.seen {
-			if now.Sub(timestamp) >= 30*time.Second {
-				delete(d.seen, key)
-			}
-		}
-		if len(d.seen) >= 2048 {
-			// The cache stays bounded even during a high-volume RF burst.
-			for key := range d.seen {
-				delete(d.seen, key)
-				if len(d.seen) < 1024 {
-					break
-				}
-			}
-		}
-	}
-	d.seen[key] = now
-	return true
 }

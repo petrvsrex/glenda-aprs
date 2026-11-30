@@ -259,15 +259,6 @@ func run() error {
 		writeTransmitRow(output, "TX-BEACON", beacon)
 		fmt.Fprintf(os.Stderr, "RF beacon sent; repeat interval: %d minute(s)\n", beaconInterval)
 	}
-	if isBeaconInterval > 0 {
-		line, buildErr := APRSISBeaconLine(myCall, toCall, ownLat, ownLon, symbolTableText[0], symbolText[0], comment)
-		if buildErr != nil {
-			return buildErr
-		}
-		if !aprsISClient.Send("TX-IS", line) {
-			return errors.New("APRS-IS outbound queue is full; could not queue initial IS beacon")
-		}
-	}
 
 	type readResult struct {
 		frame KISSFrame
@@ -299,7 +290,6 @@ func run() error {
 		isTick = isTicker.C
 		defer isTicker.Stop()
 	}
-	var igateDeduper APRSISDeduper
 
 	for {
 		select {
@@ -308,6 +298,18 @@ func run() error {
 				writeAPRSISRow(output, notice.Kind, notice.Line)
 			} else if notice.Message != "" {
 				fmt.Fprintln(os.Stderr, notice.Message)
+			}
+			if notice.Type == "ready" && isBeaconInterval > 0 {
+				// Announce the own station once per verified session. If the
+				// connection drops before this write, Send drops the beacon;
+				// it is never queued for a later reconnect.
+				line, buildErr := APRSISBeaconLine(myCall, toCall, ownLat, ownLon, symbolTableText[0], symbolText[0], comment)
+				if buildErr != nil {
+					return buildErr
+				}
+				if !aprsISClient.Send("TX-IS", line) {
+					fmt.Fprintln(os.Stderr, "APRS-IS unavailable or busy; initial IS beacon dropped")
+				}
 			}
 
 		case <-isTick:
@@ -320,7 +322,7 @@ func run() error {
 				return buildErr
 			}
 			if !aprsISClient.Send("TX-IS", line) {
-				fmt.Fprintln(os.Stderr, "APRS-IS outbound queue full; dropped own IS beacon")
+				fmt.Fprintln(os.Stderr, "APRS-IS unavailable or busy; periodic IS beacon skipped")
 			}
 
 		case <-tick:
@@ -359,9 +361,9 @@ func run() error {
 			}
 
 			if igate && aprsISClient.IsReady() {
-				if line, ok := PrepareRFPacketForAPRSIS(packet, myCall); ok && igateDeduper.Allow(line, now) {
+				if line, ok := PrepareRFPacketForAPRSIS(packet, myCall); ok {
 					if !aprsISClient.Send("TX-IGATE", line) {
-						fmt.Fprintln(os.Stderr, "APRS-IS outbound queue full; dropped gated RF packet")
+						fmt.Fprintln(os.Stderr, "APRS-IS unavailable or busy; received RF packet dropped from iGate upload")
 					}
 				}
 			}

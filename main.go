@@ -431,13 +431,13 @@ func formatAPRSRow(format string, packet AX25Packet, decoded APRSDecoded, receiv
 	if hasOwnPosition && decoded.HasPosition {
 		distance = fmt.Sprintf("%.1f km", DistanceKM(ownLat, ownLon, decoded.Latitude, decoded.Longitude))
 	}
-	identity := formatAPRSIdentity(packet.Source.String(), decoded)
+	identity := formatAPRSIdentity(packet.Source.String())
 	detail := formatAPRSDetail(decoded)
 	return fmt.Sprintf(format, ts.Local().Format("2006-01-02 15:04:05"), decoded.Type, identity, distance, detail)
 }
 
 // formatAPRSIdentity returns the sender callsign for the compact CALL column.
-func formatAPRSIdentity(source string, decoded APRSDecoded) string {
+func formatAPRSIdentity(source string) string {
 	// CALL is deliberately kept narrow; object/item names belong in DETAILS.
 	return source
 }

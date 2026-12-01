@@ -106,13 +106,13 @@ func DecodeAPRS(packet AX25Packet, received time.Time) APRSDecoded {
 	switch data[0] {
 	case '!', '=':
 		result.Type = "POSITION"
-		decodePositionBody(&result, data[1:], received)
+		decodePositionBody(&result, data[1:])
 	case '/', '@':
 		result.Type = "POSITION"
 		if len(data) >= 8 {
 			if ts, ok := parseAPRSTimestamp(data[1:8], received); ok {
 				result.Timestamp, result.HasTimestamp = ts, true
-				decodePositionBody(&result, data[8:], received)
+				decodePositionBody(&result, data[8:])
 			} else {
 				result.Detail = "invalid timestamp; " + result.Detail
 			}
@@ -127,7 +127,7 @@ func DecodeAPRS(packet AX25Packet, received time.Time) APRSDecoded {
 		decodeObject(&result, data, received)
 	case ')':
 		result.Type = "ITEM"
-		decodeItem(&result, data, received)
+		decodeItem(&result, data)
 	case ':':
 		result.Type = "MESSAGE"
 		result.Detail = decodeMessage(data)
@@ -162,7 +162,7 @@ func DecodeAPRS(packet AX25Packet, received time.Time) APRSDecoded {
 	return result
 }
 
-func decodePositionBody(out *APRSDecoded, body []byte, received time.Time) {
+func decodePositionBody(out *APRSDecoded, body []byte) {
 	if len(body) >= 19 {
 		lat, lon, ambiguous, err := parseAPRSPositionCoordinates(string(body[:8]), string(body[9:18]))
 		if err == nil && body[8] != 0 && body[18] != 0 {
@@ -642,12 +642,12 @@ func decodeObject(out *APRSDecoded, data []byte, received time.Time) {
 	if ts, ok := parseAPRSTimestamp(data[11:18], received); ok {
 		out.Timestamp, out.HasTimestamp = ts, true
 	}
-	decodePositionBody(out, data[18:], received)
+	decodePositionBody(out, data[18:])
 	out.Type = "OBJECT"
 	out.Detail = out.Object + ": " + out.Detail
 }
 
-func decodeItem(out *APRSDecoded, data []byte, received time.Time) {
+func decodeItem(out *APRSDecoded, data []byte) {
 	end := -1
 	for i := 1; i < len(data); i++ {
 		if data[i] == '!' || data[i] == '_' {
@@ -664,7 +664,7 @@ func decodeItem(out *APRSDecoded, data []byte, received time.Time) {
 		out.Detail = "killed item " + out.Object
 		return
 	}
-	decodePositionBody(out, data[end+1:], received)
+	decodePositionBody(out, data[end+1:])
 	out.Type = "ITEM"
 	out.Detail = out.Object + ": " + out.Detail
 }

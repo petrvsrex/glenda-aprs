@@ -7,14 +7,14 @@ import (
 )
 
 const (
-	KISSFEND  byte = 0xC0
-	KISSFESC  byte = 0xDB
-	KISSTFEND byte = 0xDC
-	KISSTFESC byte = 0xDD
-
+	KISSFEND      byte = 0xC0
+	KISSFESC      byte = 0xDB
+	KISSTFEND     byte = 0xDC
+	KISSTFESC     byte = 0xDD
 	KISSDataFrame byte = 0x00
-	maxKISSBody        = 4096
 )
+
+const maxKISSBody = 4096
 
 type KISSFrame struct {
 	Port    byte

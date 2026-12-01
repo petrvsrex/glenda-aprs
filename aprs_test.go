@@ -351,7 +351,7 @@ func TestWeatherObjectKeepsObjectIdentityAndWeatherDetails(t *testing.T) {
 	if decoded.Type != "OBJECT" || decoded.Object != "WX-KRAKOW" || !decoded.HasPosition || !decoded.HasWeather {
 		t.Fatalf("weather object lost its object identity or weather data: %#v", decoded)
 	}
-	if got := formatAPRSIdentity(packet.Source.String(), decoded); got != "N0WX" {
+	if got := formatAPRSIdentity(packet.Source.String()); got != "N0WX" {
 		t.Fatalf("unexpected weather object CALL: %q", got)
 	}
 	if got := formatAPRSDetail(decoded); !strings.Contains(got, "WX-KRAKOW:") || !strings.Contains(got, "temperature 20.0°C") {

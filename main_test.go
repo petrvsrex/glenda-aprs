@@ -7,7 +7,7 @@ import (
 )
 
 func TestFormatAPRSCallColumnKeepsOnlySourceCall(t *testing.T) {
-	got := formatAPRSIdentity("AD6NH", APRSDecoded{Type: "OBJECT", Object: "LA LOAD"})
+	got := formatAPRSIdentity("AD6NH")
 	if want := "AD6NH"; got != want {
 		t.Fatalf("formatAPRSIdentity() = %q, want %q", got, want)
 	}

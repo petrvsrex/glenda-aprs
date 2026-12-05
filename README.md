@@ -1,9 +1,8 @@
 # glenda-aprs
 
 A standalone Go application for receiving and transmitting APRS through a
-serial KISS TNC. The application is intended for Plan 9/9front, macOS, FreeBSD 
-and NetBSD
-The same source code is built into a single executable for each
+serial KISS TNC. The application supports Plan 9/9front, macOS, Linux, FreeBSD
+and NetBSD. The same source code is built into a single executable for each
 target platform. The executable includes the Go runtime and does not require
 external Go modules; no separate Go installation is needed on the target
 machine. The normal driver for the serial adapter is still required.
@@ -59,8 +58,27 @@ without hardware flow control and without DTR/RTS control.
 
 The actual device name depends on the USB-to-serial adapter and operating
 system. On macOS, serial devices can be listed with `ls -l /dev/cu.*`. On
-9front, a UART may be available as `/dev/eia0`, with a corresponding control
-file `/dev/eia0ctl`.
+Linux, USB serial adapters commonly appear as `/dev/ttyUSB0` or `/dev/ttyACM0`;
+the Raspberry Pi UART may be available as `/dev/serial0`. On 9front, a UART
+may be available as `/dev/eia0`, with a corresponding control file
+`/dev/eia0ctl`.
+
+On Linux, the user running glenda-aprs must have read/write permission for the
+serial device. On Debian-derived systems this commonly means membership in the
+`dialout` group; log out and back in after changing group membership.
+
+For a Raspberry Pi Zero W running 32-bit Raspberry Pi OS, use the Linux ARMv6
+build (`GOARCH=arm GOARM=6`). The built-in UART on the GPIO header does not
+provide DTR/RTS modem-control lines. When using that UART, select a profile and
+settings that do not require those lines, for example:
+
+```sh
+./glenda-aprs -device /dev/serial0 -tnc custom \
+  -baud 9600 -flow-control none -dtr off -rts off
+```
+
+A USB-to-serial adapter may provide
+hardware flow control and modem-control lines, depending on its chipset.
 
 ### Custom TNC settings
 
@@ -79,7 +97,7 @@ rate does not necessarily match the RF baud rate.
 
 | Option | Default | Description |
 |---|---:|---|
-| `-device` | required | Serial device, for example `/dev/cu.*` or `/dev/eia0`. |
+| `-device` | required | Serial device, for example `/dev/cu.*`, `/dev/ttyUSB0`, `/dev/ttyACM0` or `/dev/eia0`. |
 | `-tnc` | `thd72` | TNC profile: `thd72`, `tinytrack4` or `custom`. |
 | `-baud` | profile | Serial baud rate. |
 | `-data-bits` | profile | 5, 6, 7 or 8 data bits. |
@@ -275,7 +293,7 @@ recognised.
 
 This is a native Go decoder without FAP or cgo. An existing Go wrapper for FAP
 requires the external native `libfap` library, which does not fit the goal of
-running on Plan 9, macOS, FreeBSD and NetBSD without additional runtime
+running on Plan 9, macOS, Linux, FreeBSD and NetBSD without additional runtime
 libraries. The built-in decoder is broadly useful, but it is not a formal
 implementation of every historical APRS payload type and specialised
 extension. In particular, the full family of telemetry-definition messages,
@@ -301,6 +319,10 @@ Examples of cross-compilation from macOS (or another Go host):
 mkdir -p dist
 CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-macos-amd64 .
 CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-macos-arm64 .
+CGO_ENABLED=0 GOOS=linux   GOARCH=arm   GOARM=6 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-linux-armv6 .
+CGO_ENABLED=0 GOOS=linux   GOARCH=arm   GOARM=7 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-linux-armv7 .
+CGO_ENABLED=0 GOOS=linux   GOARCH=arm64          go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-linux-arm64 .
+CGO_ENABLED=0 GOOS=linux   GOARCH=amd64          go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-linux-amd64 .
 CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-freebsd-amd64 .
 CGO_ENABLED=0 GOOS=netbsd  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-netbsd-amd64 .
 CGO_ENABLED=0 GOOS=netbsd  GOARCH=386   GO386=softfloat go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-netbsd-386 .
@@ -316,8 +338,9 @@ lipo -create -output dist/glenda-aprs-macos-universal \
   dist/glenda-aprs-macos-amd64 dist/glenda-aprs-macos-arm64
 ```
 
-macOS, FreeBSD, NetBSD and Plan 9 each require their own native executable; a
-single file cannot run directly on all supported operating systems.
+macOS, Linux, FreeBSD, NetBSD and Plan 9 each require their own native
+executable; a single file cannot run directly on all supported operating
+systems.
 
 ## VS Code
 

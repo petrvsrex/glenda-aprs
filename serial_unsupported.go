@@ -1,4 +1,4 @@
-//go:build !darwin && !plan9 && !netbsd && !freebsd
+//go:build !darwin && !plan9 && !netbsd && !freebsd && !linux
 
 package main
 
@@ -8,5 +8,5 @@ import (
 )
 
 func openSerial(_ string, _ SerialConfig) (io.ReadWriteCloser, error) {
-	return nil, fmt.Errorf("serial backend is implemented for macOS, FreeBSD, NetBSD and Plan 9/9front; current target is unsupported")
+	return nil, fmt.Errorf("serial backend is implemented for macOS, Linux, FreeBSD, NetBSD and Plan 9/9front; current target is unsupported")
 }

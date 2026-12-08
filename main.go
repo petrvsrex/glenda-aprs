@@ -16,6 +16,7 @@ import (
 const aprsRowFormat = "%-19s %-10.10s %-10.10s %10s %s\n"
 
 func main() {
+	ignoreTerminalDisconnectSignals()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "glenda-aprs:", err)
 		os.Exit(1)
@@ -187,7 +188,6 @@ func run() error {
 	}
 
 	var logFile *os.File
-	var output io.Writer = os.Stdout
 	if !noLog {
 		if logPath == "" {
 			home, homeErr := defaultHomeDir()
@@ -201,8 +201,12 @@ func run() error {
 			return fmt.Errorf("open APRS log %q: %w", logPath, err)
 		}
 		defer logFile.Close()
-		output = io.MultiWriter(os.Stdout, logFile)
 	}
+	// The log is the primary output. Terminal output is best-effort and is
+	// disabled after its first write failure; it must never prevent log writes.
+	output := newIndependentOutput(logFile, os.Stdout, func(destination string, writeErr error) {
+		_, _ = fmt.Fprintf(os.Stderr, "warning: %s output disabled: %v\n", destination, writeErr)
+	})
 
 	port, err := openSerial(device, serialCfg)
 	if err != nil {

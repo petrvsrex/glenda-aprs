@@ -23,6 +23,7 @@ machine. The normal driver for the serial adapter is still required.
 - Optional own-position beacon to APRS-IS, independent of the RF beacon. Both
   functions share a single APRS-IS connection.
 - Fixed-width terminal columns and identical output in an append-only log file.
+- Terminal output is best-effort and independent of file logging; losing an SSH/terminal session does not stop logging on Unix systems.
 - Compact `CALL` column; object and item names are included in `DETAILS`.
 - Distance calculation in kilometres when the local position is specified.
 - Weather reports with and without a position are recognised; weather values
@@ -57,11 +58,18 @@ without hardware flow control and without DTR/RTS control.
 ```
 
 The actual device name depends on the USB-to-serial adapter and operating
-system. On macOS, serial devices can be listed with `ls -l /dev/cu.*`. On
-Linux, USB serial adapters commonly appear as `/dev/ttyUSB0` or `/dev/ttyACM0`;
-the Raspberry Pi UART may be available as `/dev/serial0`. On 9front, a UART
-may be available as `/dev/eia0`, with a corresponding control file
-`/dev/eia0ctl`.
+system. glenda-aprs supports both traditional hardware serial ports and USB
+Virtual COM Ports (USB serial devices presented by the operating system as a
+serial device). This includes USB CDC ACM devices and common USB-to-UART
+adapters, provided the operating system has a suitable driver. No special
+application setting is needed; pass the device path with `-device`.
+
+Examples include the TH-D72 USB virtual serial interface and USB-to-serial
+adapters. On macOS, serial devices can be listed with `ls -l /dev/cu.*` and
+commonly appear as `/dev/cu.usbserial-*` or `/dev/cu.usbmodem*`. On Linux, USB
+serial adapters commonly appear as `/dev/ttyUSB0` or `/dev/ttyACM0`; the
+Raspberry Pi UART may be available as `/dev/serial0`. On 9front, a UART may be
+available as `/dev/eia0`, with a corresponding control file `/dev/eia0ctl`.
 
 On Linux, the user running glenda-aprs must have read/write permission for the
 serial device. On Debian-derived systems this commonly means membership in the
@@ -262,6 +270,19 @@ DATE/TIME           TYPE       CALL       DISTANCE DETAILS
 The log file contains the same readable output as the terminal and can be
 opened directly in a text editor, for example Acme. It is not a raw TNC2
 capture.
+
+File logging and terminal display are independent. Each record is written to
+the log file first; terminal output is best-effort. If stdout becomes
+unavailable (for example, when an SSH terminal is closed), terminal output is
+disabled after the first write error while file logging and packet processing
+continue. If the log file itself becomes unwritable, file logging is disabled
+and the error is reported to stderr when possible; terminal output continues.
+
+On Unix targets (macOS, Linux, FreeBSD and NetBSD), glenda-aprs ignores
+`SIGHUP` and `SIGPIPE`. This lets it continue after an SSH/terminal disconnect
+and prevents a broken stdout pipe from terminating the process. Stop it
+explicitly with `SIGTERM` (or through the service manager if running as a
+service). `Ctrl-C` remains available while the terminal is connected.
 
 Weather output uses metric units: temperature in °C, wind speed and gusts in
 km/h, precipitation in mm, humidity in percent, and pressure in hPa. The

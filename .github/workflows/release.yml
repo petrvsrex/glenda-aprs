@@ -38,16 +38,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { goos: darwin,  goarch: amd64, asset: macos-amd64,       go386: '' }
-          - { goos: darwin,  goarch: arm64, asset: macos-arm64,       go386: '' }
-          - { goos: freebsd, goarch: amd64, asset: freebsd-amd64,     go386: '' }
-          - { goos: freebsd, goarch: 386,   asset: freebsd-386,       go386: '' }
-          - { goos: netbsd,  goarch: amd64, asset: netbsd-amd64,      go386: '' }
-          - { goos: netbsd,  goarch: 386,   asset: netbsd-386,        go386: '' }
-          - { goos: plan9,   goarch: amd64, asset: plan9-amd64,       go386: '' }
+          - { goos: darwin,  goarch: amd64, asset: macos-amd64,        go386: '',        goarm: '' }
+          - { goos: darwin,  goarch: arm64, asset: macos-arm64,        go386: '',        goarm: '' }
+          - { goos: freebsd, goarch: amd64, asset: freebsd-amd64,      go386: '',        goarm: '' }
+          - { goos: freebsd, goarch: 386,   asset: freebsd-386,        go386: '',        goarm: '' }
+          - { goos: netbsd,  goarch: amd64, asset: netbsd-amd64,       go386: '',        goarm: '' }
+          - { goos: netbsd,  goarch: 386,   asset: netbsd-386-softfloat, go386: softfloat, goarm: '' }
+          - { goos: plan9,   goarch: amd64, asset: plan9-amd64,        go386: '',        goarm: '' }
           # softfloat keeps the 32-bit Plan 9 build usable on older x86 CPUs
           # such as the AMD Geode, which do not provide SSE2.
-          - { goos: plan9,   goarch: 386,   asset: plan9-386-softfloat, go386: softfloat }
+          - { goos: plan9,   goarch: 386,   asset: plan9-386-softfloat, go386: softfloat, goarm: '' }
+          # Linux ARMv6 supports the original Raspberry Pi Zero W.
+          - { goos: linux,   goarch: arm,   asset: linux-armv6,        go386: '',        goarm: '6' }
+          # Linux ARMv7 supports many later 32-bit ARM single-board computers.
+          - { goos: linux,   goarch: arm,   asset: linux-armv7,        go386: '',        goarm: '7' }
+          - { goos: linux,   goarch: arm64, asset: linux-arm64,        go386: '',        goarm: '' }
+          - { goos: linux,   goarch: amd64, asset: linux-amd64,        go386: '',        goarm: '' }
 
     steps:
       - name: Check out source
@@ -69,6 +75,10 @@ jobs:
 
           if [ -n '${{ matrix.go386 }}' ]; then
             export GO386='${{ matrix.go386 }}'
+          fi
+
+          if [ -n '${{ matrix.goarm }}' ]; then
+            export GOARM='${{ matrix.goarm }}'
           fi
 
           CGO_ENABLED=0 \

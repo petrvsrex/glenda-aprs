@@ -1,4 +1,4 @@
-//go:build !darwin && !freebsd && !netbsd && !linux && !plan9
+//go:build !darwin && !freebsd && !netbsd && !openbsd && !linux && !plan9
 
 package main
 

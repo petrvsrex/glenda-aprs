@@ -1,9 +1,9 @@
 # glenda-aprs
 
 A standalone Go application for receiving and transmitting APRS through a
-serial KISS TNC. The application supports Plan 9/9front, macOS, Linux, FreeBSD
-and NetBSD. The same source code is built into a single executable for each
-target platform. The executable includes the Go runtime and does not require
+serial KISS TNC. The application supports Plan 9/9front, macOS, Linux, FreeBSD,
+NetBSD and OpenBSD. The same source code is built into a single executable
+for each target platform. The executable includes the Go runtime and does not require
 external Go modules; no separate Go installation is needed on the target
 machine. The normal driver for the serial adapter is still required.
 
@@ -67,9 +67,11 @@ application setting is needed; pass the device path with `-device`.
 Examples include the TH-D72 USB virtual serial interface and USB-to-serial
 adapters. On macOS, serial devices can be listed with `ls -l /dev/cu.*` and
 commonly appear as `/dev/cu.usbserial-*` or `/dev/cu.usbmodem*`. On Linux, USB
-serial adapters commonly appear as `/dev/ttyUSB0` or `/dev/ttyACM0`; the
-Raspberry Pi UART may be available as `/dev/serial0`. On 9front, a UART may be
-available as `/dev/eia0`, with a corresponding control file `/dev/eia0ctl`.
+serial adapters commonly appear as `/dev/ttyUSB0` or `/dev/ttyACM0`; on
+OpenBSD, USB serial ports are provided by the `ucom` driver and the call-out
+device is typically `/dev/cuaU0`. The Raspberry Pi UART may be available as
+`/dev/serial0`. On 9front, a UART may be available as `/dev/eia0`, with a
+corresponding control file `/dev/eia0ctl`.
 
 On Linux, the user running glenda-aprs must have read/write permission for the
 serial device. On Debian-derived systems this commonly means membership in the
@@ -278,7 +280,7 @@ disabled after the first write error while file logging and packet processing
 continue. If the log file itself becomes unwritable, file logging is disabled
 and the error is reported to stderr when possible; terminal output continues.
 
-On Unix targets (macOS, Linux, FreeBSD and NetBSD), glenda-aprs ignores
+On Unix targets (macOS, Linux, FreeBSD, NetBSD and OpenBSD), glenda-aprs ignores
 `SIGHUP` and `SIGPIPE`. This lets it continue after an SSH/terminal disconnect
 and prevents a broken stdout pipe from terminating the process. Stop it
 explicitly with `SIGTERM` (or through the service manager if running as a
@@ -314,8 +316,8 @@ recognised.
 
 This is a native Go decoder without FAP or cgo. An existing Go wrapper for FAP
 requires the external native `libfap` library, which does not fit the goal of
-running on Plan 9, macOS, Linux, FreeBSD and NetBSD without additional runtime
-libraries. The built-in decoder is broadly useful, but it is not a formal
+running on Plan 9, macOS, Linux, FreeBSD, NetBSD and OpenBSD without additional
+runtime libraries. The built-in decoder is broadly useful, but it is not a formal
 implementation of every historical APRS payload type and specialised
 extension. In particular, the full family of telemetry-definition messages,
 all NWS/weather products and some less common reports are not yet fully
@@ -346,6 +348,7 @@ CGO_ENABLED=0 GOOS=linux   GOARCH=arm64          go build -trimpath -ldflags="-s
 CGO_ENABLED=0 GOOS=linux   GOARCH=amd64          go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-linux-amd64 .
 CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-freebsd-amd64 .
 CGO_ENABLED=0 GOOS=netbsd  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-netbsd-amd64 .
+CGO_ENABLED=0 GOOS=openbsd GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-openbsd-amd64 .
 CGO_ENABLED=0 GOOS=netbsd  GOARCH=386   GO386=softfloat go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-netbsd-386 .
 CGO_ENABLED=0 GOOS=plan9   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-plan9-amd64 .
 CGO_ENABLED=0 GOOS=plan9   GOARCH=386   GO386=softfloat go build -trimpath -ldflags="-s -w" -o dist/glenda-aprs-plan9-386 .
@@ -359,7 +362,7 @@ lipo -create -output dist/glenda-aprs-macos-universal \
   dist/glenda-aprs-macos-amd64 dist/glenda-aprs-macos-arm64
 ```
 
-macOS, Linux, FreeBSD, NetBSD and Plan 9 each require their own native
+macOS, Linux, FreeBSD, NetBSD, OpenBSD and Plan 9 each require their own native
 executable; a single file cannot run directly on all supported operating
 systems.
 

@@ -56,6 +56,12 @@
       "problemMatcher": []
     },
     {
+      "label": "Build OpenBSD amd64",
+      "type": "shell",
+      "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=openbsd GOARCH=amd64 go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-openbsd-amd64 .",
+      "problemMatcher": []
+    },
+    {
       "label": "Build NetBSD 386",
       "type": "shell",
       "command": "mkdir -p dist && CGO_ENABLED=0 GOOS=netbsd GOARCH=386 GO386=softfloat go build -trimpath -ldflags=\"-s -w\" -o dist/glenda-aprs-netbsd-386 .",
@@ -85,6 +91,7 @@
         "Build NetBSD amd64",
         "Build NetBSD 386",
         "Build FreeBSD amd64",
+        "Build OpenBSD amd64",
         "Build Plan 9 amd64",
         "Build Plan 9 386"
       ],

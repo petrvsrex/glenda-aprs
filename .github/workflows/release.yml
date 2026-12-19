@@ -44,6 +44,9 @@ jobs:
           - { goos: freebsd, goarch: 386,   asset: freebsd-386,        go386: '',        goarm: '' }
           - { goos: netbsd,  goarch: amd64, asset: netbsd-amd64,       go386: '',        goarm: '' }
           - { goos: netbsd,  goarch: 386,   asset: netbsd-386-softfloat, go386: softfloat, goarm: '' }
+          # OpenBSD targets: amd64 as the primary release, arm64 as an additional target.
+          - { goos: openbsd, goarch: amd64, asset: openbsd-amd64,       go386: '',        goarm: '' }
+          - { goos: openbsd, goarch: arm64, asset: openbsd-arm64,       go386: '',        goarm: '' }
           - { goos: plan9,   goarch: amd64, asset: plan9-amd64,        go386: '',        goarm: '' }
           # softfloat keeps the 32-bit Plan 9 build usable on older x86 CPUs
           # such as the AMD Geode, which do not provide SSE2.

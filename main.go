@@ -24,7 +24,7 @@ func main() {
 }
 
 func run() error {
-	var device, oldPort string
+	var device, oldPort, kissTCP string
 	var profile, parity, flowControl, dtrSetting, rtsSetting string
 	var baud, dataBits, stopBits, kissPort, beaconInterval int
 	var myCall, toCall, latitudeText, longitudeText string
@@ -32,8 +32,10 @@ func run() error {
 	var aprsISServer, aprsISPasscode string
 	var digipeater, igate, showHex, noLog bool
 	var isBeaconInterval int
+	var err error
 
-	flag.StringVar(&device, "device", "", "serial device (required), e.g. /dev/cu.usbserial-... or /dev/eia0")
+	flag.StringVar(&device, "device", "", "serial device, e.g. /dev/cu.usbserial-... or /dev/eia0")
+	flag.StringVar(&kissTCP, "kiss-tcp", "", "KISS TNC over TCP, in host:port form")
 	flag.StringVar(&oldPort, "port", "", "deprecated alias for -device")
 	flag.StringVar(&profile, "tnc", "thd72", "serial defaults: thd72, tinytrack4 or custom")
 	flag.IntVar(&baud, "baud", 0, "serial baud rate (default from -tnc)")
@@ -64,20 +66,35 @@ func run() error {
 	flag.StringVar(&logPath, "log-file", "", "APRS log file (default: ~/aprslog)")
 	flag.BoolVar(&noLog, "no-log", false, "disable file logging")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "glenda-aprs - cross-platform KISS/AX.25/APRS monitor and iGate\n\nUsage:\n  glenda-aprs -device SERIAL_DEVICE [options]\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "glenda-aprs - cross-platform KISS/AX.25/APRS monitor and iGate\n\nUsage:\n  glenda-aprs (-device SERIAL_DEVICE | -kiss-tcp HOST:PORT) [options]\n\n")
 		flag.PrintDefaults()
-		fmt.Fprintf(flag.CommandLine.Output(), "\nExamples:\n  glenda-aprs -device /dev/cu.usbserial-0567000E08CC\n  glenda-aprs -device /dev/eia0 -tnc thd72\n  glenda-aprs -device /dev/cu.usbserial-... -tnc tinytrack4\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -lat 51.95 -lon 5.72 -beacon-interval 15\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -digipeater\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -igate -aprsis-passcode XXXXX\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -lat 51.95 -lon 5.72 -is-beacon-interval 30 -aprsis-passcode XXXXX\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "\nExamples:\n  glenda-aprs -device /dev/cu.usbserial-0567000E08CC\n  glenda-aprs -kiss-tcp 192.168.1.80:8001\n  glenda-aprs -device /dev/eia0 -tnc thd72\n  glenda-aprs -device /dev/cu.usbserial-... -tnc tinytrack4\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -lat 51.95 -lon 5.72 -beacon-interval 15\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -digipeater\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -igate -aprsis-passcode XXXXX\n  glenda-aprs -device /dev/cu.usbserial-... -mycall PD2ABC-1 -lat 51.95 -lon 5.72 -is-beacon-interval 30 -aprsis-passcode XXXXX\n\n")
 	}
 	flag.Parse()
 
-	if device == "" {
-		device = oldPort
-	} else if oldPort != "" {
-		return errors.New("use either -device or the deprecated -port alias, not both")
-	}
-	if strings.TrimSpace(device) == "" {
-		flag.Usage()
-		return errors.New("-device is required")
+	kissTCP = strings.TrimSpace(kissTCP)
+	usingTCP := kissTCP != ""
+	if usingTCP {
+		if device != "" || oldPort != "" {
+			return errors.New("use either -device/-port or -kiss-tcp, not both")
+		}
+		if err := validateKISSTCPAddress(kissTCP); err != nil {
+			return fmt.Errorf("-kiss-tcp: %w", err)
+		}
+		serialOptions := explicitlySetSerialOptions()
+		if len(serialOptions) > 0 {
+			return fmt.Errorf("serial options cannot be used with -kiss-tcp: %s", strings.Join(serialOptions, ", "))
+		}
+	} else {
+		if device == "" {
+			device = oldPort
+		} else if oldPort != "" {
+			return errors.New("use either -device or the deprecated -port alias, not both")
+		}
+		if strings.TrimSpace(device) == "" {
+			flag.Usage()
+			return errors.New("either -device or -kiss-tcp is required")
+		}
 	}
 	if kissPort < 0 || kissPort > 15 {
 		return errors.New("-kiss-port must be between 0 and 15")
@@ -112,39 +129,42 @@ func run() error {
 		}
 	}
 
-	serialCfg, err := serialProfile(profile)
-	if err != nil {
-		return err
-	}
-	if baud != 0 {
-		serialCfg.Baud = baud
-	}
-	if dataBits != 0 {
-		serialCfg.DataBits = dataBits
-	}
-	if parity != "" {
-		serialCfg.Parity = strings.ToLower(parity)
-	}
-	if stopBits != 0 {
-		serialCfg.StopBits = stopBits
-	}
-	switch strings.ToLower(flowControl) {
-	case "auto":
-	case "rtscts", "on":
-		serialCfg.RTSCTS = true
-	case "none", "off":
-		serialCfg.RTSCTS = false
-	default:
-		return errors.New("-flow-control must be auto, rtscts or none")
-	}
-	if serialCfg.DTR, err = applyLineSetting(dtrSetting, serialCfg.DTR); err != nil {
-		return fmt.Errorf("-dtr: %w", err)
-	}
-	if serialCfg.RTS, err = applyLineSetting(rtsSetting, serialCfg.RTS); err != nil {
-		return fmt.Errorf("-rts: %w", err)
-	}
-	if err := serialCfg.Validate(); err != nil {
-		return err
+	var serialCfg SerialConfig
+	if !usingTCP {
+		serialCfg, err = serialProfile(profile)
+		if err != nil {
+			return err
+		}
+		if baud != 0 {
+			serialCfg.Baud = baud
+		}
+		if dataBits != 0 {
+			serialCfg.DataBits = dataBits
+		}
+		if parity != "" {
+			serialCfg.Parity = strings.ToLower(parity)
+		}
+		if stopBits != 0 {
+			serialCfg.StopBits = stopBits
+		}
+		switch strings.ToLower(flowControl) {
+		case "auto":
+		case "rtscts", "on":
+			serialCfg.RTSCTS = true
+		case "none", "off":
+			serialCfg.RTSCTS = false
+		default:
+			return errors.New("-flow-control must be auto, rtscts or none")
+		}
+		if serialCfg.DTR, err = applyLineSetting(dtrSetting, serialCfg.DTR); err != nil {
+			return fmt.Errorf("-dtr: %w", err)
+		}
+		if serialCfg.RTS, err = applyLineSetting(rtsSetting, serialCfg.RTS); err != nil {
+			return fmt.Errorf("-rts: %w", err)
+		}
+		if err := serialCfg.Validate(); err != nil {
+			return err
+		}
 	}
 
 	hasCoordinates := latitudeText != "" || longitudeText != ""
@@ -208,16 +228,35 @@ func run() error {
 		_, _ = fmt.Fprintf(os.Stderr, "warning: %s output disabled: %v\n", destination, writeErr)
 	})
 
-	port, err := openSerial(device, serialCfg)
-	if err != nil {
-		return fmt.Errorf("open serial device %q: %w", device, err)
+	var port io.ReadWriteCloser
+	if usingTCP {
+		port, err = openKISSTCP(kissTCP)
+		if err != nil {
+			return fmt.Errorf("connect to KISS TCP TNC %q: %w", kissTCP, err)
+		}
+	} else {
+		port, err = openSerial(device, serialCfg)
+		if err != nil {
+			return fmt.Errorf("open serial device %q: %w", device, err)
+		}
 	}
-	defer func() { _ = port.Close() }()
+	defer func() {
+		if port != nil {
+			_ = port.Close()
+		}
+	}()
 
-	fmt.Fprintf(os.Stderr, "Listening on %s (%s profile, %d %d%c%d, RTS/CTS=%t, DTR=%t, RTS=%t)\n",
-		device, profile, serialCfg.Baud, serialCfg.DataBits, parityLetter(serialCfg.Parity), serialCfg.StopBits,
-		serialCfg.RTSCTS, serialCfg.DTR, serialCfg.RTS)
-	fmt.Fprintln(os.Stderr, "TNC must already be in KISS mode. On the TH-D72 select PACKET12, then KISS ON and RESTART.")
+	if usingTCP {
+		fmt.Fprintf(os.Stderr, "Connected to KISS TCP TNC at %s\n", kissTCP)
+	} else {
+		fmt.Fprintf(os.Stderr, "Listening on %s (%s profile, %d %d%c%d, RTS/CTS=%t, DTR=%t, RTS=%t)\n",
+			device, profile, serialCfg.Baud, serialCfg.DataBits, parityLetter(serialCfg.Parity), serialCfg.StopBits,
+			serialCfg.RTSCTS, serialCfg.DTR, serialCfg.RTS)
+	}
+	fmt.Fprintln(os.Stderr, "TNC must already be in KISS mode.")
+	if !usingTCP && strings.EqualFold(profile, "thd72") {
+		fmt.Fprintln(os.Stderr, "On the TH-D72 select PACKET12, then KISS ON and RESTART.")
+	}
 	if logFile != nil {
 		fmt.Fprintf(os.Stderr, "Appending APRS output to %s\n", logPath)
 	}
@@ -241,6 +280,76 @@ func run() error {
 		return nil
 	}
 
+	type readResult struct {
+		frame KISSFrame
+		err   error
+	}
+	startReader := func(connection io.Reader) (chan readResult, func()) {
+		results := make(chan readResult, 1)
+		done := make(chan struct{})
+		var stopOnce sync.Once
+		stop := func() { stopOnce.Do(func() { close(done) }) }
+		go func() {
+			// A new decoder is created for every connection so a partial KISS
+			// frame from an old TCP session cannot be joined to a new session.
+			decoder := NewKISSDecoder(connection)
+			for {
+				frame, readErr := decoder.ReadFrame()
+				select {
+				case results <- readResult{frame: frame, err: readErr}:
+				case <-done:
+					return
+				}
+				if readErr != nil {
+					return
+				}
+			}
+		}()
+		return results, stop
+	}
+	frames, stopReader := startReader(port)
+	defer func() {
+		if stopReader != nil {
+			stopReader()
+		}
+	}()
+	var ticker *time.Ticker
+	var tick <-chan time.Time
+
+	var reconnectKISSTCP func(error)
+	if usingTCP {
+		reconnectKISSTCP = func(cause error) {
+			fmt.Fprintf(os.Stderr, "KISS TCP connection lost: %v; reconnecting to %s\n", cause, kissTCP)
+			if stopReader != nil {
+				stopReader()
+			}
+			if port != nil {
+				_ = port.Close()
+				port = nil
+			}
+			backoff := time.Second
+			for {
+				time.Sleep(backoff)
+				nextPort, connectErr := openKISSTCP(kissTCP)
+				if connectErr == nil {
+					port = nextPort
+					frames, stopReader = startReader(port)
+					fmt.Fprintf(os.Stderr, "Reconnected to KISS TCP TNC at %s\n", kissTCP)
+					// A beacon tick that accumulated during the outage is stale.
+					if tick != nil {
+						select {
+						case <-tick:
+						default:
+						}
+					}
+					return
+				}
+				fmt.Fprintf(os.Stderr, "KISS TCP reconnect to %s failed: %v; retry in %s\n", kissTCP, connectErr, backoff)
+				backoff = nextKISSTCPBackoff(backoff)
+			}
+		}
+	}
+
 	var aprsISClient *APRSISClient
 	var aprsISNotices <-chan APRSISNotice
 	if aprsISActive {
@@ -258,30 +367,17 @@ func run() error {
 			return buildErr
 		}
 		if err := writeKISS(beacon); err != nil {
-			return fmt.Errorf("send initial beacon: %w", err)
-		}
-		writeTransmitRow(output, "TX-BEACON", beacon)
-		fmt.Fprintf(os.Stderr, "RF beacon sent; repeat interval: %d minute(s)\n", beaconInterval)
-	}
-
-	type readResult struct {
-		frame KISSFrame
-		err   error
-	}
-	frames := make(chan readResult, 1)
-	go func() {
-		decoder := NewKISSDecoder(port)
-		for {
-			frame, readErr := decoder.ReadFrame()
-			frames <- readResult{frame: frame, err: readErr}
-			if readErr != nil {
-				return
+			if !usingTCP {
+				return fmt.Errorf("send initial beacon: %w", err)
 			}
+			fmt.Fprintf(os.Stderr, "initial RF beacon dropped after KISS TCP write error: %v\n", err)
+			reconnectKISSTCP(err)
+		} else {
+			writeTransmitRow(output, "TX-BEACON", beacon)
+			fmt.Fprintf(os.Stderr, "RF beacon sent; repeat interval: %d minute(s)\n", beaconInterval)
 		}
-	}()
+	}
 
-	var ticker *time.Ticker
-	var tick <-chan time.Time
 	if beaconInterval > 0 {
 		ticker = time.NewTicker(time.Duration(beaconInterval) * time.Minute)
 		tick = ticker.C
@@ -335,13 +431,22 @@ func run() error {
 				return buildErr
 			}
 			if err := writeKISS(beacon); err != nil {
-				return fmt.Errorf("send beacon: %w", err)
+				if !usingTCP {
+					return fmt.Errorf("send beacon: %w", err)
+				}
+				fmt.Fprintf(os.Stderr, "periodic RF beacon dropped after KISS TCP write error: %v\n", err)
+				reconnectKISSTCP(err)
+				continue
 			}
 			writeTransmitRow(output, "TX-BEACON", beacon)
 
 		case result := <-frames:
 			if result.err != nil {
-				return fmt.Errorf("read KISS frame: %w", result.err)
+				if !usingTCP {
+					return fmt.Errorf("read KISS frame: %w", result.err)
+				}
+				reconnectKISSTCP(result.err)
+				continue
 			}
 			frame := result.frame
 			if frame.Port != byte(kissPort) {
@@ -381,13 +486,32 @@ func run() error {
 						continue
 					}
 					if writeErr := writeKISS(ax25); writeErr != nil {
-						return fmt.Errorf("transmit digipeated packet: %w", writeErr)
+						if !usingTCP {
+							return fmt.Errorf("transmit digipeated packet: %w", writeErr)
+						}
+						fmt.Fprintf(os.Stderr, "digipeated packet dropped after KISS TCP write error: %v\n", writeErr)
+						reconnectKISSTCP(writeErr)
+						continue
 					}
 					fmt.Fprintf(output, aprsRowFormat, time.Now().Format("2006-01-02 15:04:05"), "TX-DIGI", myCall, "-", modified.APRSLine())
 				}
 			}
 		}
 	}
+}
+
+func explicitlySetSerialOptions() []string {
+	serialOnly := map[string]bool{
+		"tnc": true, "baud": true, "data-bits": true, "parity": true,
+		"stop-bits": true, "flow-control": true, "dtr": true, "rts": true,
+	}
+	var supplied []string
+	flag.Visit(func(f *flag.Flag) {
+		if serialOnly[f.Name] {
+			supplied = append(supplied, "-"+f.Name)
+		}
+	})
+	return supplied
 }
 
 func defaultHomeDir() (string, error) {
@@ -427,10 +551,9 @@ func parityLetter(parity string) byte {
 }
 
 func formatAPRSRow(format string, packet AX25Packet, decoded APRSDecoded, received time.Time, hasOwnPosition bool, ownLat, ownLon float64) string {
+	// DATE/TIME always records when this application received the packet.
+	// Any timestamp carried by the APRS packet remains part of the packet data.
 	ts := received
-	if decoded.HasTimestamp {
-		ts = decoded.Timestamp
-	}
 	distance := "-"
 	if hasOwnPosition && decoded.HasPosition {
 		distance = fmt.Sprintf("%.1f km", DistanceKM(ownLat, ownLon, decoded.Latitude, decoded.Longitude))

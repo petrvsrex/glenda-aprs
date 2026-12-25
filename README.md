@@ -1,7 +1,8 @@
 # glenda-aprs
 
-`glenda-aprs` is a Go application for APRS over a serial KISS TNC. It supports
-Plan 9/9front, macOS, Linux, FreeBSD, NetBSD and OpenBSD.
+`glenda-aprs` is a Go application for APRS over a KISS TNC connected by serial
+port or TCP. It supports Plan 9/9front, macOS, Linux, FreeBSD, NetBSD and
+OpenBSD.
 
 The executable is statically built with the Go runtime and has no external Go
 module dependencies. The operating system still needs a driver for the serial
@@ -88,18 +89,50 @@ Use `-tnc custom` to configure a TNC without a preset:
 
 The serial baud rate is independent of the RF data rate.
 
+## KISS over TCP
+
+Use `-kiss-tcp` to connect to a network KISS TNC:
+
+```sh
+./glenda-aprs -kiss-tcp 192.168.1.80:8001
+```
+
+The address must be in `host:port` form; bracket IPv6 addresses, for example
+`[2001:db8::10]:8001`. The remote service must provide a raw KISS byte stream.
+TNC2-over-TCP is not supported. The `-device` and `-kiss-tcp` options are
+mutually exclusive. Serial settings and TNC profiles (`-tnc`, `-baud`,
+`-data-bits`, `-parity`, `-stop-bits`, `-flow-control`, `-dtr` and `-rts`) apply
+only to serial connections and cannot be supplied with `-kiss-tcp`.
+
+A TCP connection is retried after it is lost. Reconnect attempts start after
+one second and back off to a maximum interval of 30 seconds. Each connection
+starts with a fresh KISS decoder, so an incomplete frame from a disconnected
+session is discarded. Packets and beacons are not queued while disconnected;
+a failed transmission is dropped rather than replayed after reconnect.
+
+For example, the CA2RXU LoRa APRS iGate firmware can provide a KISS TCP server.
+Configure that server for KISS, then use its address and port with `-kiss-tcp`.
+The radio link remains LoRa; glenda-aprs receives and sends APRS packets through
+the board's KISS interface. If the board also has its own APRS-IS iGate enabled,
+disable one of the two iGate paths to avoid duplicate uploads.
+
+A KISS TCP server provides access to the connected TNC's transmit function.
+Use it only on a trusted network; do not expose the port directly to the
+public internet.
+
 ## Command-line options
 
 | Option | Default | Description |
 |---|---|---|
-| `-device` | required | Serial device path. |
-| `-tnc` | `thd72` | TNC profile: `thd72`, `tinytrack4` or `custom`. |
-| `-baud` | profile | Serial baud rate. |
-| `-data-bits` | profile | 5, 6, 7 or 8. |
-| `-parity` | profile | `none`, `even` or `odd`. |
-| `-stop-bits` | profile | 1 or 2. |
-| `-flow-control` | `auto` | `auto`, `rtscts` or `none`. |
-| `-dtr`, `-rts` | `auto` | Modem-control lines: `auto`, `on` or `off`. |
+| `-device` | — | Serial device path; required unless `-kiss-tcp` is used. |
+| `-kiss-tcp` | — | KISS TNC address in `host:port` form; mutually exclusive with `-device`. |
+| `-tnc` | `thd72` | Serial TNC profile: `thd72`, `tinytrack4` or `custom`; serial only. |
+| `-baud` | profile | Serial baud rate; serial only. |
+| `-data-bits` | profile | 5, 6, 7 or 8; serial only. |
+| `-parity` | profile | `none`, `even` or `odd`; serial only. |
+| `-stop-bits` | profile | 1 or 2; serial only. |
+| `-flow-control` | `auto` | `auto`, `rtscts` or `none`; serial only. |
+| `-dtr`, `-rts` | `auto` | Modem-control lines: `auto`, `on` or `off`; serial only. |
 | `-kiss-port` | `0` | KISS port, 0–15. |
 | `-mycall` | empty | Own callsign; required for transmitting and APRS-IS functions. |
 | `-lat`, `-lon` | empty | Own position in decimal degrees; specify both. |
@@ -126,7 +159,7 @@ Your position is optional. Supplying both `-lat` and `-lon` enables distance
 calculation; it does not enable beaconing.
 
 An RF beacon requires `-mycall`, `-lat`, `-lon` and a positive
-`-beacon-interval`. The first beacon is sent when the serial port is opened.
+`-beacon-interval`. The first beacon is sent when the TNC connection is opened.
 For example:
 
 ```sh
@@ -221,8 +254,9 @@ SSH disconnect. Stop it with `SIGTERM` or `Ctrl-C` while the terminal is
 connected.
 
 Weather values are displayed as °C, km/h, mm, percent and hPa. Missing
-measurements are omitted; explicit zero values are retained. Packet timestamps
-are used when present; otherwise the local reception time is shown.
+measurements are omitted; explicit zero values are retained. The log timestamp
+always shows the local packet reception time, regardless of any timestamp in
+the APRS packet.
 
 ## Decoder coverage
 
@@ -266,3 +300,11 @@ build uses soft-float for older x86 processors such as the AMD Geode. On macOS,
 
 The repository's `.vscode/tasks.json` contains build tasks for the configured
 targets.
+
+## Development Notes
+I have a professional background as (Enterprise) Architect, and used to develop
+a lot of code. so the specifications and architecture are my own ideas.
+AI tools were used during development to assist with Go boilerplate, 
+cross-platform serial handling, and documentation. 
+The APRS/AX.25 protocol logic, KISS framing, and digipeating behavior were manually 
+reviewed and tested against live RF and APRS-IS traffic.

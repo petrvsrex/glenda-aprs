@@ -32,6 +32,23 @@ func TestFormatAPRSDetailForKilledObject(t *testing.T) {
 	}
 }
 
+func TestFormatAPRSRowAlwaysUsesReceptionTime(t *testing.T) {
+	received := time.Date(2026, time.December, 25, 18, 14, 3, 0, time.FixedZone("test", 3600))
+	packet := AX25Packet{Source: AX25Address{Callsign: "PA1CD-10"}}
+	decoded := APRSDecoded{
+		Type:         "POSITION",
+		HasTimestamp: true,
+		Timestamp:    time.Date(2026, time.December, 24, 21, 27, 0, 0, time.UTC),
+		Detail:       "53.06983, 5.53683",
+	}
+
+	row := formatAPRSRow(aprsRowFormat, packet, decoded, received, false, 0, 0)
+	want := received.Local().Format("2006-01-02 15:04:05")
+	if !strings.HasPrefix(row, want) {
+		t.Fatalf("row timestamp = %q, want reception time %q", row[:19], want)
+	}
+}
+
 func TestFormatAPRSRowUsesCompactCallColumn(t *testing.T) {
 	received := time.Date(2026, time.November, 24, 17, 44, 0, 0, time.UTC)
 	packet := AX25Packet{Source: AX25Address{Callsign: "AD6NH"}}
